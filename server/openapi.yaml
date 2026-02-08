@@ -1,0 +1,1754 @@
+openapi: 3.0.0
+info:
+  title: Smart Campus Food Chain API
+  description: |
+    Production-grade food pre-ordering platform for closed campus environments.
+    
+    ## Authentication
+    All endpoints (except `/auth/register`, `/auth/login`, `/health`) require JWT bearer token.
+    - **Access Token**: Valid for 15 minutes
+    - **Refresh Token**: Valid for 7 days. Use to obtain new access token before expiration.
+    - **Token Reuse Detection**: Prevents token replay attacks
+    
+    ## Rate Limiting
+    - Global: 100 requests per 15 minutes per IP
+    - Authentication (`/auth/register`, `/auth/login`): 20 requests per 15 minutes per IP
+    
+    ## Error Handling
+    All error responses follow standard format:
+    ```json
+    {
+      "success": false,
+      "message": "Error description",
+      "error": "ErrorCode"
+    }
+    ```
+    
+    ## Common HTTP Status Codes
+    - 200: Success
+    - 201: Created
+    - 400: Bad Request (validation error)
+    - 401: Unauthorized (missing/invalid token)
+    - 403: Forbidden (insufficient permissions)
+    - 404: Not Found
+    - 409: Conflict (duplicate entry, past time slot)
+    - 429: Too Many Requests (rate limit exceeded)
+    - 500: Internal Server Error
+    
+  version: 1.0.0
+  contact:
+    name: Smart Campus Food Chain Team
+  license:
+    name: Proprietary
+servers:
+  - url: http://localhost:5000
+    description: Development server
+  - url: https://api.smartcampus.edu
+    description: Production server
+tags:
+  - name: Authentication
+    description: User registration, login, token refresh, logout
+  - name: Vendor Management
+    description: CRUD operations for food vendors
+  - name: Menu Items
+    description: Menu item management
+  - name: Time Slots
+    description: Pre-order time slot management
+  - name: Orders
+    description: Student food order operations
+  - name: Demand Analytics
+    description: Demand forecasting and analytics for vendors/admins
+  - name: Health
+    description: System health and readiness checks
+    
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: JWT access token (15 minute validity)
+  
+  schemas:
+    # ===== Common Schemas =====
+    Error:
+      type: object
+      required: [success, message, error]
+      properties:
+        success:
+          type: boolean
+          example: false
+        message:
+          type: string
+          example: "Validation failed"
+        error:
+          type: string
+          example: "INVALID_INPUT"
+    
+    # ===== Auth Schemas =====
+    RegisterRequest:
+      type: object
+      required: [email, password, role, name]
+      properties:
+        email:
+          type: string
+          format: email
+          description: User email (unique per platform)
+        password:
+          type: string
+          format: password
+          minLength: 8
+          description: Minimum 8 characters
+        role:
+          type: string
+          enum: [student, vendor, admin]
+          description: User role
+        name:
+          type: string
+          minLength: 2
+          maxLength: 100
+          description: Full name
+        vendorName:
+          type: string
+          description: "Required if role=vendor. Unique and 2-50 chars."
+        description:
+          type: string
+          description: "Optional. Vendor description if role=vendor."
+    
+    AuthResponse:
+      type: object
+      required: [success, data]
+      properties:
+        success:
+          type: boolean
+          example: true
+        data:
+          type: object
+          properties:
+            user:
+              $ref: "#/components/schemas/UserProfile"
+            accessToken:
+              type: string
+              description: "JWT valid for 15 minutes"
+            refreshToken:
+              type: string
+              description: "JWT valid for 7 days"
+            expiresIn:
+              type: integer
+              example: 900
+              description: "Access token TTL in seconds"
+    
+    UserProfile:
+      type: object
+      required: [id, email, role, name]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        role:
+          type: string
+          enum: [student, vendor, admin]
+        name:
+          type: string
+        vendorId:
+          type: string
+          format: uuid
+          description: "Present if role=vendor"
+        createdAt:
+          type: string
+          format: date-time
+    
+    RefreshTokenRequest:
+      type: object
+      required: [refreshToken]
+      properties:
+        refreshToken:
+          type: string
+          description: Valid refresh token
+    
+    # ===== Vendor Schemas =====
+    Vendor:
+      type: object
+      required: [id, name, email, status]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          minLength: 2
+          maxLength: 50
+        email:
+          type: string
+          format: email
+        description:
+          type: string
+        status:
+          type: string
+          enum: [active, suspended, inactive]
+        averageRating:
+          type: number
+          format: float
+          minimum: 0
+          maximum: 5
+        ordersCount:
+          type: integer
+        operatesOn:
+          type: array
+          items:
+            type: string
+            enum: [mon, tue, wed, thu, fri, sat, sun]
+          description: Days vendor operates
+        createdAt:
+          type: string
+          format: date-time
+    
+    CreateVendorRequest:
+      type: object
+      required: [name, email]
+      properties:
+        name:
+          type: string
+          minLength: 2
+          maxLength: 50
+        email:
+          type: string
+          format: email
+        description:
+          type: string
+          maxLength: 500
+        operatesOn:
+          type: array
+          items:
+            type: string
+            enum: [mon, tue, wed, thu, fri, sat, sun]
+    
+    UpdateVendorRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 2
+          maxLength: 50
+        description:
+          type: string
+          maxLength: 500
+        status:
+          type: string
+          enum: [active, suspended, inactive]
+        operatesOn:
+          type: array
+          items:
+            type: string
+            enum: [mon, tue, wed, thu, fri, sat, sun]
+    
+    # ===== Menu Item Schemas =====
+    MenuItem:
+      type: object
+      required: [id, vendorId, name, price, available]
+      properties:
+        id:
+          type: string
+          format: uuid
+        vendorId:
+          type: string
+          format: uuid
+        name:
+          type: string
+          minLength: 2
+          maxLength: 100
+        description:
+          type: string
+        price:
+          type: number
+          format: float
+          minimum: 0
+          exclusiveMinimum: true
+        category:
+          type: string
+          enum: [breakfast, lunch, dinner, snacks, beverages]
+        available:
+          type: boolean
+        allergens:
+          type: array
+          items:
+            type: string
+          description: "e.g., [peanuts, dairy, gluten]"
+        vegetarian:
+          type: boolean
+        vegan:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+    
+    CreateMenuItemRequest:
+      type: object
+      required: [name, price, category]
+      properties:
+        name:
+          type: string
+          minLength: 2
+          maxLength: 100
+        description:
+          type: string
+          maxLength: 500
+        price:
+          type: number
+          format: float
+          minimum: 0.01
+        category:
+          type: string
+          enum: [breakfast, lunch, dinner, snacks, beverages]
+        allergens:
+          type: array
+          items:
+            type: string
+        vegetarian:
+          type: boolean
+        vegan:
+          type: boolean
+    
+    UpdateMenuItemRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 2
+          maxLength: 100
+        description:
+          type: string
+          maxLength: 500
+        price:
+          type: number
+          format: float
+          minimum: 0.01
+        category:
+          type: string
+          enum: [breakfast, lunch, dinner, snacks, beverages]
+        available:
+          type: boolean
+        allergens:
+          type: array
+          items:
+            type: string
+        vegetarian:
+          type: boolean
+        vegan:
+          type: boolean
+    
+    # ===== Time Slot Schemas =====
+    TimeSlot:
+      type: object
+      required: [id, vendorId, startTime, endTime, capacity, ordersCount, date]
+      properties:
+        id:
+          type: string
+          format: uuid
+        vendorId:
+          type: string
+          format: uuid
+        date:
+          type: string
+          format: date
+          description: "YYYY-MM-DD"
+        startTime:
+          type: string
+          pattern: "^([0-1][0-9]|2[0-3]):[0-5][0-9]$"
+          description: "HH:mm format, 24-hour"
+        endTime:
+          type: string
+          pattern: "^([0-1][0-9]|2[0-3]):[0-5][0-9]$"
+          description: "HH:mm format, 24-hour. Must be after startTime."
+        capacity:
+          type: integer
+          minimum: 1
+          description: "Max orders for this slot"
+        ordersCount:
+          type: integer
+          description: "Current orders in slot"
+        available:
+          type: boolean
+          description: "ordersCount < capacity && slot not in past"
+        createdAt:
+          type: string
+          format: date-time
+    
+    CreateTimeSlotRequest:
+      type: object
+      required: [date, startTime, endTime, capacity]
+      properties:
+        date:
+          type: string
+          format: date
+          description: "YYYY-MM-DD, must be today or future"
+        startTime:
+          type: string
+          pattern: "^([0-1][0-9]|2[0-3]):[0-5][0-9]$"
+          description: "HH:mm, 24-hour"
+        endTime:
+          type: string
+          pattern: "^([0-1][0-9]|2[0-3]):[0-5][0-9]$"
+          description: "HH:mm, 24-hour. Must be > startTime."
+        capacity:
+          type: integer
+          minimum: 1
+    
+    UpdateTimeSlotRequest:
+      type: object
+      properties:
+        startTime:
+          type: string
+          pattern: "^([0-1][0-9]|2[0-3]):[0-5][0-9]$"
+        endTime:
+          type: string
+          pattern: "^([0-1][0-9]|2[0-3]):[0-5][0-9]$"
+        capacity:
+          type: integer
+          minimum: 1
+    
+    # ===== Order Schemas =====
+    Order:
+      type: object
+      required: [id, studentId, vendorId, slotId, items, totalPrice, status, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        studentId:
+          type: string
+          format: uuid
+        vendorId:
+          type: string
+          format: uuid
+        slotId:
+          type: string
+          format: uuid
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              menuItemId:
+                type: string
+                format: uuid
+              name:
+                type: string
+              price:
+                type: number
+              quantity:
+                type: integer
+                minimum: 1
+        totalPrice:
+          type: number
+          format: float
+          minimum: 0
+        status:
+          type: string
+          enum: [confirmed, ready, completed, cancelled]
+        notes:
+          type: string
+          description: "Special requests or allergies"
+        createdAt:
+          type: string
+          format: date-time
+        estimatedReadyTime:
+          type: string
+          format: date-time
+          description: "When food will be ready (vendor-set)"
+    
+    PlaceOrderRequest:
+      type: object
+      required: [vendorId, slotId, items]
+      properties:
+        vendorId:
+          type: string
+          format: uuid
+        slotId:
+          type: string
+          format: uuid
+        items:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [menuItemId, quantity]
+            properties:
+              menuItemId:
+                type: string
+                format: uuid
+              quantity:
+                type: integer
+                minimum: 1
+        notes:
+          type: string
+          maxLength: 500
+    
+    UpdateOrderStatusRequest:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ready, completed, cancelled]
+        estimatedReadyTime:
+          type: string
+          format: date-time
+          description: "For status=ready, estimated when food is ready"
+    
+    # ===== Demand Schemas =====
+    DemandSnapshot:
+      type: object
+      required: [id, vendorId, dayOfWeek, timeSlot, demandForecast, actualOrders, confidence]
+      properties:
+        id:
+          type: string
+          format: uuid
+        vendorId:
+          type: string
+          format: uuid
+        date:
+          type: string
+          format: date
+        dayOfWeek:
+          type: string
+          enum: [mon, tue, wed, thu, fri, sat, sun]
+        timeSlot:
+          type: object
+          properties:
+            startTime:
+              type: string
+            endTime:
+              type: string
+        demandForecast:
+          type: integer
+          description: "Predicted orders for this slot (0-100+)"
+        actualOrders:
+          type: integer
+          description: "Actual orders placed"
+        confidence:
+          type: number
+          format: float
+          minimum: 0
+          maximum: 1
+          description: "Forecast confidence (0.0-1.0)"
+        createdAt:
+          type: string
+          format: date-time
+    
+    DemandCapacityHeatmap:
+      type: object
+      properties:
+        vendorId:
+          type: string
+          format: uuid
+        vendorName:
+          type: string
+        period:
+          type: string
+          description: "Date range, e.g., '2026-02-01 to 2026-02-07'"
+        heatmap:
+          type: object
+          description: "Grid of [day][timeSlot] -> {forecast, actual, capacity, utilization%}"
+          additionalProperties: true
+    
+    DemandPeakAnalysis:
+      type: object
+      properties:
+        vendorId:
+          type: string
+          format: uuid
+        vendorName:
+          type: string
+        peaks:
+          type: array
+          items:
+            type: object
+            properties:
+              dayOfWeek:
+                type: string
+              timeSlot:
+                type: string
+              averageDemand:
+                type: number
+              peakIndex:
+                type: number
+                description: "Relative intensity 0-1"
+        recommendations:
+          type: array
+          items:
+            type: string
+    
+    DemandTrendAnalysis:
+      type: object
+      properties:
+        vendorId:
+          type: string
+          format: uuid
+        vendorName:
+          type: string
+        period:
+          type: string
+          description: "e.g., Last 30 days"
+        trend:
+          type: string
+          enum: [increasing, decreasing, stable]
+        changePercent:
+          type: number
+          format: float
+          description: "% change over period"
+        trendLine:
+          type: object
+          properties:
+            slope:
+              type: number
+            intercept:
+              type: number
+            rSquared:
+              type: number
+              description: "Goodness of fit (0-1)"
+        recommendations:
+          type: array
+          items:
+            type: string
+
+# ===== PATHS =====
+paths:
+  /health:
+    get:
+      tags: [Health]
+      summary: Liveness probe
+      description: Returns 200 if service is running. No auth required.
+      responses:
+        200:
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: [ok]
+  
+  /health/ready:
+    get:
+      tags: [Health]
+      summary: Readiness probe
+      description: Checks if service is ready (DB connected, memory OK). No auth required.
+      responses:
+        200:
+          description: Service is ready
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: [ready]
+                  database:
+                    type: string
+                  uptime:
+                    type: string
+                  memoryUsage:
+                    type: object
+        503:
+          description: Service not ready (DB down, etc.)
+
+  # ===== AUTH =====
+  /auth/register:
+    post:
+      tags: [Authentication]
+      summary: Register new user
+      description: |
+        Create new student, vendor, or admin account.
+        Rate limited to 20 req/15min per IP.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RegisterRequest"
+      responses:
+        201:
+          description: Account created successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+        400:
+          description: Validation error (missing fields, invalid email format, weak password, duplicate vendor name)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        429:
+          description: Rate limit exceeded (20 req/15min)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  
+  /auth/login:
+    post:
+      tags: [Authentication]
+      summary: User login
+      description: |
+        Authenticate with email & password.
+        Rate limited to 20 req/15min per IP.
+        Returns access & refresh tokens.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email:
+                  type: string
+                  format: email
+                password:
+                  type: string
+                  format: password
+      responses:
+        200:
+          description: Login successful
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+        401:
+          description: Invalid email or password
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        429:
+          description: Rate limit exceeded (20 req/15min)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  
+  /auth/refresh-token:
+    post:
+      tags: [Authentication]
+      summary: Refresh access token
+      description: |
+        Use refresh token to get new access token (15 min validity).
+        Implements token rotation with reuse detection to prevent replay attacks.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RefreshTokenRequest"
+      responses:
+        200:
+          description: New access token issued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: object
+                    properties:
+                      accessToken:
+                        type: string
+                      refreshToken:
+                        type: string
+                      expiresIn:
+                        type: integer
+        401:
+          description: Invalid or reused refresh token (security violation)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  
+  /auth/logout:
+    post:
+      tags: [Authentication]
+      security:
+        - bearerAuth: []
+      summary: User logout
+      description: Invalidate current session (revoke access token).
+      responses:
+        200:
+          description: Logged out successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  message:
+                    type: string
+        401:
+          $ref: "#/components/responses/UnauthorizedError"
+  
+  /auth/profile:
+    get:
+      tags: [Authentication]
+      security:
+        - bearerAuth: []
+      summary: Get current user profile
+      responses:
+        200:
+          description: Current user profile
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: "#/components/schemas/UserProfile"
+        401:
+          $ref: "#/components/responses/UnauthorizedError"
+
+  # ===== VENDOR MANAGEMENT =====
+  /vendors:
+    get:
+      tags: [Vendor Management]
+      security:
+        - bearerAuth: []
+      summary: List all vendors
+      description: |
+        Paginated list of vendors. All authenticated users can list vendors.
+        Students use this to find vendors to order from.
+      parameters:
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 20
+        - name: status
+          in: query
+          description: Filter by vendor status
+          schema:
+            type: string
+            enum: [active, suspended, inactive]
+        - name: search
+          in: query
+          description: Search by vendor name
+          schema:
+            type: string
+      responses:
+        200:
+          description: List of vendors
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: object
+                    properties:
+                      vendors:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/Vendor"
+                      total:
+                        type: integer
+                      page:
+                        type: integer
+                      pages:
+                        type: integer
+        401:
+          $ref: "#/components/responses/UnauthorizedError"
+    
+    post:
+      tags: [Vendor Management]
+      security:
+        - bearerAuth: []
+      summary: Create vendor (ADMIN ONLY)
+      responses:
+        201:
+          description: Vendor created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: "#/components/schemas/Vendor"
+        400:
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        401:
+          $ref: "#/components/responses/UnauthorizedError"
+        403:
+          $ref: "#/components/responses/ForbiddenError"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateVendorRequest"
+  
+  /vendors/me:
+    get:
+      tags: [Vendor Management]
+      security:
+        - bearerAuth: []
+      summary: Get current vendor profile (VENDOR ONLY)
+      responses:
+        200:
+          description: Vendor profile
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: "#/components/schemas/Vendor"
+        401:
+          $ref: "#/components/responses/UnauthorizedError"
+        403:
+          $ref: "#/components/responses/ForbiddenError"
+  
+  /vendors/{vendorId}:
+    get:
+      tags: [Vendor Management]
+      security:
+        - bearerAuth: []
+      summary: Get vendor by ID
+      parameters:
+        - name: vendorId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        200:
+          description: Vendor details
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: "#/components/schemas/Vendor"
+        401:
+          $ref: "#/components/responses/UnauthorizedError"
+        404:
+          $ref: "#/components/responses/NotFoundError"
+    
+    patch:
+      tags: [Vendor Management]
+      security:
+        - bearerAuth: []
+      summary: Update vendor (VENDOR or ADMIN)
+      parameters:
+        - name: vendorId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateVendorRequest"
+      responses:
+        200:
+          description: Vendor updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: "#/components/schemas/Vendor"
+        400:
+          $ref: "#/components/responses/BadRequestError"
+        401:
+          $ref: "#/components/responses/UnauthorizedError"
+        403:
+          $ref: "#/components/responses/ForbiddenError"
+        404:
+          $ref: "#/components/responses/NotFoundError"
+    
+    delete:
+      tags: [Vendor Management]
+      security:
+        - bearerAuth: []
+      summary: Delete vendor (ADMIN ONLY)
+      parameters:
+        - name: vendorId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        200:
+          description: Vendor deleted
+        401:
+          $ref: "#/components/responses/UnauthorizedError"
+        403:
+          $ref: "#/components/responses/ForbiddenError"
+        404:
+          $ref: "#/components/responses/NotFoundError"
+
+  # ===== MENU ITEMS =====
+  /vendors/{vendorId}/menu:
+    get:
+      tags: [Menu Items]
+      security:
+        - bearerAuth: []
+      summary: Get vendor menu items
+      parameters:
+        - name: vendorId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: category
+          in: query
+          description: Filter by category
+          schema:
+            type: string
+            enum: [breakfast, lunch, dinner, snacks, beverages]
+        - name: available
+          in: query
+          description: Show only available items
+          schema:
+            type: boolean
+      responses:
+        200:
+          description: Menu items
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/MenuItem"
+        401:
+          $ref: "#/components/responses/UnauthorizedError"
+        404:
+          $ref: "#/components/responses/NotFoundError"
+    
+    post:
+      tags: [Menu Items]
+      security:
+        - bearerAuth: []
+      summary: Create menu item (VENDOR OWNER only)
+      parameters:
+        - name: vendorId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateMenuItemRequest"
+      responses:
+        201:
+          description: Menu item created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: "#/components/schemas/MenuItem"
+        400:
+          $ref: "#/components/responses/BadRequestError"
+        401:
+          $ref: "#/components/responses/UnauthorizedError"
+        403:
+          $ref: "#/components/responses/ForbiddenError"
+        404:
+          $ref: "#/components/responses/NotFoundError"
+  
+  /vendors/{vendorId}/menu/{menuItemId}:
+    get:
+      tags: [Menu Items]
+      security:
+        - bearerAuth: []
+      summary: Get menu item by ID
+      parameters:
+        - name: vendorId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: menuItemId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        200:
+          description: Menu item details
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: "#/components/schemas/MenuItem"
+        401:
+          $ref: "#/components/responses/UnauthorizedError"
+        404:
+          $ref: "#/components/responses/NotFoundError"
+    
+    patch:
+      tags: [Menu Items]
+      security:
+        - bearerAuth: []
+      summary: Update menu item (VENDOR OWNER only)
+      parameters:
+        - name: vendorId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: menuItemId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateMenuItemRequest"
+      responses:
+        200:
+          description: Menu item updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: "#/components/schemas/MenuItem"
+        400:
+          $ref: "#/components/responses/BadRequestError"
+        401:
+          $ref: "#/components/responses/UnauthorizedError"
+        403:
+          $ref: "#/components/responses/ForbiddenError"
+        404:
+          $ref: "#/components/responses/NotFoundError"
+    
+    delete:
+      tags: [Menu Items]
+      security:
+        - bearerAuth: []
+      summary: Delete menu item (VENDOR OWNER only)
+      parameters:
+        - name: vendorId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: menuItemId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        200:
+          description: Menu item deleted
+        401:
+          $ref: "#/components/responses/UnauthorizedError"
+        403:
+          $ref: "#/components/responses/ForbiddenError"
+        404:
+          $ref: "#/components/responses/NotFoundError"
+
+  # ===== TIME SLOTS =====
+  /vendors/{vendorId}/time-slots:
+    get:
+      tags: [Time Slots]
+      security:
+        - bearerAuth: []
+      summary: Get vendor time slots
+      parameters:
+        - name: vendorId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: date
+          in: query
+          description: Filter by date (YYYY-MM-DD). Defaults to today and next 7 days.
+          schema:
+            type: string
+            format: date
+        - name: available
+          in: query
+          description: Show only available slots (capacity not full, not in past)
+          schema:
+            type: boolean
+      responses:
+        200:
+          description: Time slots
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/TimeSlot"
+        401:
+          $ref: "#/components/responses/UnauthorizedError"
+        404:
+          $ref: "#/components/responses/NotFoundError"
+    
+    post:
+      tags: [Time Slots]
+      security:
+        - bearerAuth: []
+      summary: Create time slot (VENDOR OWNER only)
+      parameters:
+        - name: vendorId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateTimeSlotRequest"
+      responses:
+        201:
+          description: Time slot created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: "#/components/schemas/TimeSlot"
+        400:
+          description: |
+            Validation errors:
+            - Date must be today or future
+            - endTime must be after startTime
+            - Slot already exists for this date/time
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        401:
+          $ref: "#/components/responses/UnauthorizedError"
+        403:
+          $ref: "#/components/responses/ForbiddenError"
+        404:
+          $ref: "#/components/responses/NotFoundError"
+  
+  /vendors/{vendorId}/time-slots/{slotId}:
+    get:
+      tags: [Time Slots]
+      security:
+        - bearerAuth: []
+      summary: Get time slot by ID
+      parameters:
+        - name: vendorId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: slotId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        200:
+          description: Time slot details
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: "#/components/schemas/TimeSlot"
+        401:
+          $ref: "#/components/responses/UnauthorizedError"
+        404:
+          $ref: "#/components/responses/NotFoundError"
+    
+    patch:
+      tags: [Time Slots]
+      security:
+        - bearerAuth: []
+      summary: Update time slot (VENDOR OWNER only)
+      parameters:
+        - name: vendorId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: slotId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateTimeSlotRequest"
+      responses:
+        200:
+          description: Time slot updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: "#/components/schemas/TimeSlot"
+        400:
+          $ref: "#/components/responses/BadRequestError"
+        401:
+          $ref: "#/components/responses/UnauthorizedError"
+        403:
+          $ref: "#/components/responses/ForbiddenError"
+        404:
+          $ref: "#/components/responses/NotFoundError"
+    
+    delete:
+      tags: [Time Slots]
+      security:
+        - bearerAuth: []
+      summary: Delete time slot (VENDOR OWNER only)
+      parameters:
+        - name: vendorId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: slotId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        200:
+          description: Time slot deleted
+        401:
+          $ref: "#/components/responses/UnauthorizedError"
+        403:
+          $ref: "#/components/responses/ForbiddenError"
+        404:
+          $ref: "#/components/responses/NotFoundError"
+
+  # ===== ORDERS =====
+  /orders:
+    get:
+      tags: [Orders]
+      security:
+        - bearerAuth: []
+      summary: List orders
+      description: |
+        **STUDENT**: Returns own orders only.
+        **VENDOR**: Returns orders for their vendor(s).
+        **ADMIN**: Returns all orders.
+      parameters:
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 20
+        - name: status
+          in: query
+          description: Filter by order status
+          schema:
+            type: string
+            enum: [confirmed, ready, completed, cancelled]
+        - name: vendorId
+          in: query
+          description: Filter by vendor (ADMIN only)
+          schema:
+            type: string
+            format: uuid
+      responses:
+        200:
+          description: Orders list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: object
+                    properties:
+                      orders:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/Order"
+                      total:
+                        type: integer
+                      page:
+                        type: integer
+                      pages:
+                        type: integer
+        401:
+          $ref: "#/components/responses/UnauthorizedError"
+    
+    post:
+      tags: [Orders]
+      security:
+        - bearerAuth: []
+      summary: Place order (STUDENT only)
+      description: |
+        Create new food order. Validates:
+        - Vendor exists and is active
+        - Time slot exists and has capacity
+        - All menu items belong to vendor and are available
+        - Slot is not in past
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlaceOrderRequest"
+      responses:
+        201:
+          description: Order placed successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: "#/components/schemas/Order"
+        400:
+          description: |
+            Validation errors:
+            - Vendor not found or inactive
+            - Time slot full or in past
+            - Menu item unavailable or missing
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        401:
+          $ref: "#/components/responses/UnauthorizedError"
+        403:
+          description: Only students can place orders
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        409:
+          description: Time slot capacity exceeded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  
+  /orders/{orderId}:
+    get:
+      tags: [Orders]
+      security:
+        - bearerAuth: []
+      summary: Get order by ID
+      parameters:
+        - name: orderId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        200:
+          description: Order details
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: "#/components/schemas/Order"
+        401:
+          $ref: "#/components/responses/UnauthorizedError"
+        403:
+          description: Cannot view others' orders (except vendor/admin for their scope)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        404:
+          $ref: "#/components/responses/NotFoundError"
+    
+    patch:
+      tags: [Orders]
+      security:
+        - bearerAuth: []
+      summary: Update order status
+      description: |
+        **VENDOR**: Can update own orders (confirmed→ready→completed or cancelled).
+        **STUDENT**: Can cancel own confirmed orders.
+      parameters:
+        - name: orderId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateOrderStatusRequest"
+      responses:
+        200:
+          description: Order updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: "#/components/schemas/Order"
+        400:
+          description: Invalid status transition
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        401:
+          $ref: "#/components/responses/UnauthorizedError"
+        403:
+          $ref: "#/components/responses/ForbiddenError"
+        404:
+          $ref: "#/components/responses/NotFoundError"
+    
+    delete:
+      tags: [Orders]
+      security:
+        - bearerAuth: []
+      summary: Cancel order (STUDENT only)
+      parameters:
+        - name: orderId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        200:
+          description: Order cancelled
+        400:
+          description: Cannot cancel completed or already cancelled orders
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        401:
+          $ref: "#/components/responses/UnauthorizedError"
+        403:
+          $ref: "#/components/responses/ForbiddenError"
+        404:
+          $ref: "#/components/responses/NotFoundError"
+
+  # ===== DEMAND ANALYTICS =====
+  /demand/forecast/{vendorId}:
+    get:
+      tags: [Demand Analytics]
+      security:
+        - bearerAuth: []
+      summary: Get demand forecast for vendor (VENDOR or ADMIN)
+      description: |
+        Forecast demand for next 7-14 days using Weighted Day-of-Week Moving Average algorithm.
+        Confidence score indicates forecast reliability (0-1).
+      parameters:
+        - name: vendorId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: days
+          in: query
+          description: Forecast horizon (default 14)
+          schema:
+            type: integer
+            default: 14
+      responses:
+        200:
+          description: Demand forecast
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/DemandSnapshot"
+        401:
+          $ref: "#/components/responses/UnauthorizedError"
+        403:
+          $ref: "#/components/responses/ForbiddenError"
+        404:
+          $ref: "#/components/responses/NotFoundError"
+  
+  /demand/capacity-heatmap/{vendorId}:
+    get:
+      tags: [Demand Analytics]
+      security:
+        - bearerAuth: []
+      summary: Get capacity heatmap (VENDOR or ADMIN)
+      description: |
+        Visualize demand vs capacity across all time slots for past week.
+        Shows utilization percentage and trends.
+      parameters:
+        - name: vendorId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        200:
+          description: Capacity heatmap
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: "#/components/schemas/DemandCapacityHeatmap"
+        401:
+          $ref: "#/components/responses/UnauthorizedError"
+        403:
+          $ref: "#/components/responses/ForbiddenError"
+        404:
+          $ref: "#/components/responses/NotFoundError"
+
+  /demand/peak-analysis/{vendorId}:
+    get:
+      tags: [Demand Analytics]
+      security:
+        - bearerAuth: []
+      summary: Get peak demand analysis (VENDOR or ADMIN)
+      description: |
+        Identify peak demand hours and days.
+        Includes recommendations for staffing, inventory, and menu optimization.
+      parameters:
+        - name: vendorId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        200:
+          description: Peak analysis
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: "#/components/schemas/DemandPeakAnalysis"
+        401:
+          $ref: "#/components/responses/UnauthorizedError"
+        403:
+          $ref: "#/components/responses/ForbiddenError"
+        404:
+          $ref: "#/components/responses/NotFoundError"
